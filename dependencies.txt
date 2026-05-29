@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+python-dotenv
+requests
+pydantic
+async
+pytest
+pytest-cov
+pytest-html
+pytest-asyncio
+pylint
+httpx
+respx
+tenacity
+google-generativeai
+pypdf
+python-multipart

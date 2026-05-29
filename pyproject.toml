@@ -1,0 +1,31 @@
+[build-system]
+
+
+[project]
+name = "career_compass_ai"
+version = "0.1.0"
+description = "A description of your project"
+readme = "README.md"
+requires-python = ">=3.10"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "requests>=2.31.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.0",
+    "black>=23.0",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "unit: fast, no I/O, pure-function or service-with-mocks tests",
+    "integration: in-process TestClient with a fake AI client (no network)",
+    "contract: hits the real Gemini or Ollama provider — opt-in, excluded by default",
+]
+addopts = "-m 'not contract'"

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Career Compass — Roadmap Stream Demo</title>
+  <style>
+    body { font: 14px/1.5 system-ui, -apple-system, sans-serif;
+           margin: 2rem auto; max-width: 900px; padding: 0 1rem; color: #1c1c1c; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.2rem; }
+    .sub { color: #555; margin-top: 0; }
+    code { background: #eef; padding: 0.1em 0.3em; border-radius: 3px; }
+    label { display: block; margin: 0.6rem 0 0.2rem; font-weight: 600; }
+    input[type="text"] { width: 100%; padding: 0.4rem; font: inherit; }
+    textarea { width: 100%; height: 8rem; padding: 0.4rem;
+               font: 12px/1.4 ui-monospace, Menlo, monospace; }
+    .row { display: flex; gap: 1rem; align-items: center; margin-top: 0.6rem; }
+    button { padding: 0.5rem 1.1rem; font: inherit; cursor: pointer;
+             border: 1px solid #444; background: #1c1c1c; color: #fff;
+             border-radius: 4px; }
+    button[disabled] { opacity: 0.5; cursor: not-allowed; }
+    button.secondary { background: #fff; color: #1c1c1c; }
+    .panel { border: 1px solid #d0d0d0; border-radius: 5px;
+             padding: 0.8rem 1rem; margin-top: 1rem; }
+    .panel h2 { margin: 0 0 0.5rem; font-size: 0.95rem;
+                font-weight: 600; color: #444; }
+    #tokens { white-space: pre-wrap; word-break: break-word;
+              background: #fafafa; padding: 0.6rem; min-height: 3rem;
+              font: 12px/1.4 ui-monospace, Menlo, monospace; }
+    #result { background: #fafafa; padding: 0.6rem;
+              font: 12px/1.4 ui-monospace, Menlo, monospace;
+              white-space: pre-wrap; word-break: break-word; }
+    #meta { margin-top: 0.4rem; color: #555; font-size: 12px; }
+    .status { color: #888; font-size: 12px; margin-top: 0.4rem; }
+    .err { color: #b00; }
+  </style>
+</head>
+<body>
+
+<h1>Roadmap Stream Demo</h1>
+<p class="sub">
+  Calls <code>POST /roadmap/stream</code> using <code>fetch()</code> +
+  <code>ReadableStream</code> so tokens render as they arrive — the thing
+  Swagger UI can't do. Errors emitted as SSE <code>event: error</code> frames
+  are surfaced below.
+</p>
+
+<label for="url">Endpoint URL</label>
+<input id="url" type="text" value="http://localhost:8000/roadmap/stream">
+
+<div class="row">
+  <label style="margin:0; font-weight:normal;">
+    <input id="include_meta" type="checkbox" checked>
+    Include <code>llm_meta</code> in the result event
+  </label>
+</div>
+
+<label for="body">Request body (JSON)</label>
+<textarea id="body">{
+  "skill_gaps": ["scikit-learn", "PyTorch", "Statistics"],
+  "target_role": "Machine Learning Engineer",
+  "timeline_weeks": 6
+}</textarea>
+
+<div class="row">
+  <button id="go">Stream</button>
+  <button id="stop" class="secondary" disabled>Stop</button>
+  <span id="status" class="status"></span>
+</div>
+
+<div class="panel">
+  <h2>Tokens (live)</h2>
+  <div id="tokens"></div>
+</div>
+
+<div class="panel">
+  <h2>Final Result</h2>
+  <div id="result"></div>
+  <div id="meta"></div>
+</div>
+
+<script>
+  let abort = null;
+
+  const $ = (id) => document.getElementById(id);
+  const setStatus = (msg, cls = "") => {
+    const el = $("status");
+    el.textContent = msg;
+    el.className = "status " + cls;
+  };
+
+  function parseFrame(frame) {
+    let event = "message";
+    let data = "";
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data += line.slice(5).trim();
+    }
+    if (!data) return null;
+    try { return { event, data: JSON.parse(data) }; }
+    catch { return { event, data }; }
+  }
+
+  $("go").onclick = async () => {
+    const url = $("url").value.trim();
+    const includeMeta = $("include_meta").checked;
+    const body = $("body").value;
+
+    $("tokens").textContent = "";
+    $("result").textContent = "";
+    $("meta").textContent = "";
+    setStatus("Connecting…");
+
+    abort = new AbortController();
+    $("go").disabled = true;
+    $("stop").disabled = false;
+
+    const t0 = performance.now();
+    let firstByteAt = null;
+    let tokenCount = 0;
+
+    try {
+      const fullUrl = url + (includeMeta ? "?include_meta=true" : "");
+      const res = await fetch(fullUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+        signal: abort.signal,
+      });
+
+      if (!res.ok) {
+        const txt = await res.text();
+        setStatus(`HTTP ${res.status}`, "err");
+        $("result").textContent = txt;
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (firstByteAt === null) {
+          firstByteAt = performance.now();
+          setStatus(`Streaming… first byte after ${Math.round(firstByteAt - t0)} ms`);
+        }
+        buf += decoder.decode(value, { stream: true });
+
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const frame = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const parsed = parseFrame(frame);
+          if (!parsed) continue;
+          const { event, data } = parsed;
+          if (event === "token") {
+            tokenCount++;
+            $("tokens").textContent += data.text;
+          } else if (event === "result") {
+            const { llm_meta, ...rest } = data;
+            $("result").textContent = JSON.stringify(rest, null, 2);
+            if (llm_meta) {
+              $("meta").textContent =
+                `Model: ${llm_meta.model} · tokens: ` +
+                `prompt=${llm_meta.prompt_tokens}, ` +
+                `completion=${llm_meta.completion_tokens}, ` +
+                `total=${llm_meta.total_tokens}`;
+            }
+          } else if (event === "error") {
+            setStatus(`Server emitted error event (code ${data.code})`, "err");
+            $("result").textContent = data.detail || JSON.stringify(data);
+          }
+        }
+      }
+
+      const total = Math.round(performance.now() - t0);
+      setStatus(`Done · ${tokenCount} token events · ${total} ms total`);
+    } catch (e) {
+      if (e.name === "AbortError") setStatus("Stopped.");
+      else { setStatus("Fetch error: " + e.message, "err"); }
+    } finally {
+      $("go").disabled = false;
+      $("stop").disabled = true;
+      abort = null;
+    }
+  };
+
+  $("stop").onclick = () => { if (abort) abort.abort(); };
+</script>
+
+</body>
+</html>
